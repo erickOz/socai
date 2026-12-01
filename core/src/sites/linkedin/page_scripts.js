@@ -633,6 +633,8 @@
       ], 500) || (kind === 'post' ? stripConnectionDegree(firstNonemptyText(card, [
         'a[href*="/in/"][aria-label]',
         'a[href*="/in/"]',
+        'a[href*="/company/"]',
+        'a[href*="/showcase/"]',
       ], 500)) : cleanText(link, 500));
       let subtitle = firstText(card, [
         '.entity-result__primary-subtitle',
