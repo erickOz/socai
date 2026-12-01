@@ -89,6 +89,14 @@ pub static LINKEDIN_NATIVE_ADAPTER: NativeSiteAdapter = NativeSiteAdapter {
                     kind: ArgKind::Str,
                 },
                 CommandArg {
+                    key: "content_type",
+                    long: Some("content-type"),
+                    value_name: "KIND",
+                    help: "Content search only: videos, photos (or images) or documents. Defaults to every post.",
+                    required: false,
+                    kind: ArgKind::Str,
+                },
+                CommandArg {
                     key: "num",
                     long: Some("num"),
                     value_name: "N",
@@ -495,6 +503,7 @@ impl Tool for SearchTool {
             "properties": {
                 "query": { "type": "string", "maxLength": 512 },
                 "result_type": { "type": "string" },
+                "content_type": { "type": "string", "enum": ["videos", "photos", "images", "documents"] },
                 "num": { "type": "integer", "default": 10, "minimum": 1, "maximum": 100 },
                 "wait_seconds": { "type": "number", "default": 30, "minimum": 1, "maximum": 330 }
             },
@@ -512,10 +521,13 @@ impl Tool for SearchTool {
         let num = get_i64(&input, "num", DEFAULT_RESULT_COUNT).clamp(1, MAX_TOOL_ITEMS);
         let wait_seconds =
             get_f64(&input, "wait_seconds", DEFAULT_WAIT_SECONDS).clamp(1.0, MAX_TOOL_WAIT_SECONDS);
-        let target = format!(
-            "https://www.linkedin.com/search/results/{result_type}/?keywords={}",
-            percent_encode_query(&query)
-        );
+        let content_type = get_str(&input, "content_type")
+            .map(normalize_content_type)
+            .transpose()?;
+        if content_type.is_some() && result_type != "content" {
+            anyhow::bail!("content_type only applies to content searches (--type content)");
+        }
+        let target = search_url(result_type, &percent_encode_query(&query), content_type);
         navigate_https(&self.page, &target).await?;
         let state_args = json!({ "query": query, "result_type": result_type });
         let state = wait_for_browser_tool(
@@ -1517,6 +1529,26 @@ async fn read_linkedin_post(
     }))
 }
 
+/// LinkedIn's «Content type» facet on content search. «images» is accepted as an alias: the
+/// site itself ignores `contentType=["images"]` and only filters on `photos`.
+fn normalize_content_type(value: &str) -> anyhow::Result<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "videos" | "video" => Ok("videos"),
+        "photos" | "photo" | "images" | "image" => Ok("photos"),
+        "documents" | "document" => Ok("documents"),
+        other => anyhow::bail!("unsupported LinkedIn content type: {other}"),
+    }
+}
+
+fn search_url(result_type: &str, encoded_query: &str, content_type: Option<&str>) -> String {
+    let base = format!("https://www.linkedin.com/search/results/{result_type}/?keywords={encoded_query}");
+    match content_type {
+        // contentType=["videos"], percent-encoded as the site does.
+        Some(kind) => format!("{base}&origin=FACETED_SEARCH&contentType=%5B%22{kind}%22%5D"),
+        None => base,
+    }
+}
+
 fn normalize_result_type(value: &str) -> anyhow::Result<&'static str> {
     match value.trim().to_ascii_lowercase().as_str() {
         "people" => Ok("people"),
@@ -1659,4 +1691,29 @@ fn linkedin_post_id_from_url(url: &str) -> Option<String> {
             .collect::<String>();
         (!id.is_empty()).then_some(id)
     })
+}
+
+#[cfg(test)]
+mod content_type_tests {
+    use super::{normalize_content_type, search_url};
+
+    #[test]
+    fn content_type_aliases_map_to_the_facet_linkedin_honors() {
+        assert_eq!(normalize_content_type("Videos").unwrap(), "videos");
+        assert_eq!(normalize_content_type("images").unwrap(), "photos");
+        assert_eq!(normalize_content_type("documents").unwrap(), "documents");
+        assert!(normalize_content_type("articles").is_err());
+    }
+
+    #[test]
+    fn search_url_adds_the_content_type_facet_only_when_requested() {
+        assert_eq!(
+            search_url("content", "ux%20design", None),
+            "https://www.linkedin.com/search/results/content/?keywords=ux%20design"
+        );
+        assert_eq!(
+            search_url("content", "ux%20design", Some("videos")),
+            "https://www.linkedin.com/search/results/content/?keywords=ux%20design&origin=FACETED_SEARCH&contentType=%5B%22videos%22%5D"
+        );
+    }
 }
