@@ -312,6 +312,9 @@
   function authorNameFromLink(link) {
     if (!link) return '';
     const aria = cleanText(link.getAttribute('aria-label') || '', 500);
+    if (/^Ver (?:el )?perfil de\s+/i.test(aria)) {
+      return aria.replace(/^Ver (?:el )?perfil de\s+/i, '').replace(/,.*$/, '').trim();
+    }
     if (/^View\s+/i.test(aria)) {
       return aria.replace(/^View(?::)?\s+/i, '')
         .replace(/[’']s\s+(?:graphic link|profile)$/i, '')
@@ -322,13 +325,16 @@
     return stripConnectionDegree(firstLine);
   }
 
+  // English («3d», «2w») and Spanish («6 días», «2 sem», «1 mes», «5 min», «1 año») relative times.
+  const RELATIVE_TIME = /^\d+\s*(?:min|mo|mes(?:es)?|m|h|horas?|d[ií]as?|d|sem(?:anas?)?|w|yr|años?)s?(?![a-zñáéíóú])(?:\s*•\s*(?:Edited|Editado|Editada))?(?:\s*•)?$/i;
+
   function relativeTimeNear(node, boundary) {
     let scope = node;
     for (let depth = 0; scope && scope !== boundary && depth < 5; depth += 1, scope = scope.parentElement) {
       const value = firstTextMatching(
         scope,
         'time, p, span',
-        /^\d+\s*(?:m|h|d|w|mo|yr)s?\b(?:\s*•\s*Edited)?(?:\s*•)?$/i,
+        RELATIVE_TIME,
         500,
       );
       if (value) return value;
@@ -1162,6 +1168,22 @@
         });
       }
     }
+    // Dec 2026 markup: hashed classes; the video src is a blob:, so the cover image marks a video, and
+    // feed images live under /dms/image/…/feedshare-*.
+    for (const node of root.querySelectorAll('img[src*="videocover"]')) {
+      const poster = assetUrl(node.currentSrc || node.src || node.getAttribute('src'));
+      if (!poster || seen.has(poster) || output.some((item) => item.type === 'video')) continue;
+      seen.add(poster);
+      output.push({ type: 'video', url: '', poster_url: poster, alt: '' });
+    }
+    for (const node of root.querySelectorAll('img[src*="feedshare"]')) {
+      const url = assetUrl(node.currentSrc || node.src || node.getAttribute('src'));
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      // A document (PDF carousel) shows each page as a feedshare-document-images picture.
+      const type = /feedshare-document/.test(url) ? 'document' : 'image';
+      output.push({ type, url, poster_url: '', alt: cleanText(node.getAttribute('alt') || '', 1000) });
+    }
     return output;
   }
 
@@ -1189,12 +1211,15 @@
       '.feed-shared-actor__name a',
     ]) || authorLinks[0] || null;
     const authorUrl = linkedInUrl(authorLink && (authorLink.href || authorLink.getAttribute('href')) || '');
-    const authorName = authorNameFromLink(authorLink) || firstText(root, [
+    const authorName = authorNameFromLink(authorLink)
+      || authorLinks.filter((link) => linkedInUrl(link.href || link.getAttribute('href')) === authorUrl)
+        .map(authorNameFromLink).find(Boolean)
+      || firstText(root, [
       'a[data-tracking-control-name*="feed-actor-name"]',
       '.update-components-actor__name span[aria-hidden="true"]',
       '.feed-shared-actor__name span[aria-hidden="true"]',
     ], 500);
-    const published = relativeTimeNear(authorLink, root) || firstText(root, [
+    const published = relativeTimeNear(authorLink, root) || firstTextMatching(root, 'time, p, span', RELATIVE_TIME, 500) || firstText(root, [
       'time',
       '.update-components-actor__sub-description span[aria-hidden="true"]',
       '.feed-shared-actor__sub-description',
@@ -1207,8 +1232,10 @@
       '[data-id="social-actions__comments"]',
       '.social-details-social-counts__comments',
     ]);
-    const semanticReactions = firstTextMatching(root, 'a[href], button, [role="button"]', /\b\d[\d,.]*\s+reactions?\b/i, 500);
-    const semanticComments = firstTextMatching(root, 'a[href], button, [role="button"]', /\b\d[\d,.]*\s+comments?\b/i, 500);
+    // Links first: a comment's own «12 reacciones» sits in a button further down.
+    const semanticReactions = firstTextMatching(root, 'a[href]', /^\s*\d[\d,.]*\s*[KM]?\s+(?:reactions?|reacci[oó]n(?:es)?)\b/i, 500)
+      || firstTextMatching(root, 'a[href], button, [role="button"]', /\b\d[\d,.]*\s+reactions?\b/i, 500);
+    const semanticComments = firstTextMatching(root, 'a[href], button, [role="button"]', /\b\d[\d,.]*\s+(?:comments?|comentarios?)\b/i, 500);
     const media = postMedia(root);
     const url = canonicalPageUrl();
     const postId = activityId(url || location.href, root);
@@ -1289,7 +1316,7 @@
       const published = firstTextMatching(
         node,
         'time, p, span',
-        /^\d+\s*(?:m|h|d|w|mo|yr)s?\b(?:\s*•\s*Edited)?(?:\s*•)?$/i,
+        RELATIVE_TIME,
         500,
       ) || firstText(node, [
         '.comment__duration-since',
