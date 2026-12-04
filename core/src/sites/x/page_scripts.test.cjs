@@ -938,3 +938,33 @@ test('notifications keep replies separate from follows, and follow back skips pe
   assert.equal(backs[0].bio, 'building small tools');
   assert.equal(backs[0].follows_you, true);
 });
+
+test('posts without data-testid read body, name, metrics and views from structure (Dec 2026 markup)', () => {
+  const status = new FakeNode({ href: 'https://x.com/akshay_pachaar/status/1900170356494917936', text: '8:01 · 13 mar 2025' });
+  const nameLink = new FakeNode({ href: 'https://x.com/akshay_pachaar', text: 'Akshay 🚀' });
+  const handleLink = new FakeNode({ href: 'https://x.com/akshay_pachaar', text: '@akshay_pachaar' });
+  const body = new FakeNode({ text: 'Model Context Protocol (MCP), clearly explained:' });
+  const buttons = ['86 Respuestas. Responder', '413 reposts. Repost', '3184 gustar. Gustar', '5954 Guardados. Guardado', 'Compartir']
+    .map((label) => new FakeNode({ attributes: { 'aria-label': label } }));
+  const group = new FakeNode({
+    attributes: { role: 'group', 'aria-label': '86 Responders, 413 reposts, 3184 Me gusta, 5954 guardados y 1131054 vistas' },
+    selectors: { button: buttons },
+  });
+  const photo = new FakeNode({ src: 'https://pbs.twimg.com/media/abc?format=jpg' });
+  const avatar = new FakeNode({ src: 'https://pbs.twimg.com/profile_images/1/x.jpg' });
+  const article = new FakeNode({
+    selectors: {
+      'a[href*="/status/"]': [status],
+      'a[href]': [nameLink, handleLink, status],
+      '[lang][dir]': [body],
+      '[role="group"]': [group],
+      'img[src]': [avatar, photo],
+    },
+  });
+  const scripts = loadScripts({ articles: [article], href: 'https://x.com/search?q=mcp', pathname: '/search' });
+  const [post] = scripts.searchResults({ limit: 5 });
+  assert.equal(post.text, 'Model Context Protocol (MCP), clearly explained:');
+  assert.equal(post.author.display_name, 'Akshay 🚀');
+  assert.deepEqual(JSON.parse(JSON.stringify(post.metrics)), { replies: 86, reposts: 413, likes: 3184, bookmarks: 5954, views: 1131054 });
+  assert.deepEqual(JSON.parse(JSON.stringify(post.media.map((item) => item.url))), ['https://pbs.twimg.com/media/abc?format=jpg']);
+});

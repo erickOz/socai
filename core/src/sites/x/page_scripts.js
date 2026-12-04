@@ -274,8 +274,50 @@
     return metric(`${node.getAttribute('aria-label') || ''} ${cleanText(node, 120)}`);
   }
 
+  // Dec 2026: X shipped markup without any data-testid. These fallbacks read the same data from
+  // structure that does not depend on test ids: the action bar is the article's role="group", whose
+  // aria-label also carries the view count; the body is the [lang][dir] block; the name is the
+  // profile link whose text is not the @handle.
+  function actionGroup(article) {
+    return article.querySelector('[role="group"]');
+  }
+
+  function leadingNumber(label) {
+    const match = String(label || '').replace(/[.,](?=\d{3}\b)/g, '').match(/^\s*([\d.,]+\s*[KMB万亿]?)/i);
+    return match ? metric(match[1].replace(',', '.')) : null;
+  }
+
+  function groupMetrics(article) {
+    const group = actionGroup(article);
+    if (!group) return null;
+    const buttons = Array.from(group.querySelectorAll('button'));
+    const counts = buttons.map((button) => leadingNumber(button.getAttribute('aria-label')));
+    const label = group.getAttribute('aria-label') || '';
+    const numbers = (label.match(/\d[\d.,]*/g) || []).map((value) => Number(value.replace(/[.,]/g, '')));
+    const withNumber = counts.filter((value) => value !== null).length;
+    return {
+      replies: counts[0] ?? null,
+      reposts: counts[1] ?? null,
+      likes: counts[2] ?? null,
+      bookmarks: counts[3] ?? null,
+      views: numbers.length > withNumber ? numbers[numbers.length - 1] : null,
+    };
+  }
+
+  function bodyNode(article) {
+    return article.querySelector('[data-testid="tweetText"]') || article.querySelector('[lang][dir]');
+  }
+
   function parseAuthor(article, identity) {
     const root = article.querySelector('[data-testid="User-Name"]');
+    if (!root) {
+      const username = identity.username;
+      const named = Array.from(article.querySelectorAll('a[href]'))
+        .filter((link) => profileUsername(link.href || link.getAttribute('href')) === String(username || '').toLowerCase())
+        .map((link) => cleanText(link, 200))
+        .find((text) => text && !text.startsWith('@'));
+      return { username, display_name: named || '', url: username ? xUrl(`https://x.com/${username}`) : '' };
+    }
     const text = cleanText(root, 1000);
     const handle = text.match(/@([A-Za-z0-9_]{1,15})/);
     const links = root ? Array.from(root.querySelectorAll('a[href]')) : [];
@@ -303,6 +345,10 @@
     for (const image of article.querySelectorAll('[data-testid="tweetPhoto"] img[src]')) {
       append('image', image.currentSrc || image.src || '', '', image.alt || image.getAttribute('alt'));
     }
+    for (const image of article.querySelectorAll('img[src]')) {
+      const src = image.currentSrc || image.src || '';
+      if (/pbs\.twimg\.com\/media\//.test(src)) append('image', src, '', image.alt || image.getAttribute('alt'));
+    }
     for (const video of article.querySelectorAll('video')) {
       const source = video.querySelector && video.querySelector('source[src]');
       append('video', video.currentSrc || video.src || source && source.src || '', video.poster || '', '');
@@ -313,9 +359,11 @@
   function parseTweet(article, position) {
     const identity = articleIdentity(article);
     if (!identity) return null;
-    const textNode = article.querySelector('[data-testid="tweetText"]');
+    const textNode = bodyNode(article);
     const time = article.querySelector('a[href*="/status/"] time[datetime]') || article.querySelector('time[datetime]');
     const quote = article.querySelector('[data-testid="quoteTweet"]');
+    const fallback = groupMetrics(article) || {};
+    const pick = (value, key) => value !== null && value !== undefined ? value : fallback[key] ?? null;
     return {
       ok: true,
       id: identity.id,
@@ -325,10 +373,11 @@
       published_at: time && (time.dateTime || time.getAttribute('datetime')) || '',
       media: parseMedia(article),
       metrics: {
-        replies: buttonMetric(article, '[data-testid="reply"]'),
-        reposts: buttonMetric(article, '[data-testid="retweet"], [data-testid="unretweet"]'),
-        likes: buttonMetric(article, '[data-testid="like"], [data-testid="unlike"]'),
-        bookmarks: buttonMetric(article, '[data-testid="bookmark"], [data-testid="removeBookmark"]'),
+        replies: pick(buttonMetric(article, '[data-testid="reply"]'), 'replies'),
+        reposts: pick(buttonMetric(article, '[data-testid="retweet"], [data-testid="unretweet"]'), 'reposts'),
+        likes: pick(buttonMetric(article, '[data-testid="like"], [data-testid="unlike"]'), 'likes'),
+        bookmarks: pick(buttonMetric(article, '[data-testid="bookmark"], [data-testid="removeBookmark"]'), 'bookmarks'),
+        views: fallback.views ?? null,
       },
       is_reply: replyTargets(article).length > 0,
       quoted_post: quote ? cleanText(quote, 10000) : '',
